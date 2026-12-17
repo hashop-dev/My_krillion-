@@ -32,7 +32,7 @@ from rocket_ingestion.processors.score_version_manager import (
 def _db_reachable() -> bool:
     try:
         with psycopg.connect(
-            "postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres",
+            "postgresql://supabase_admin:postgres@127.0.0.1:54322/rocket_test",
             connect_timeout=2,
         ):
             return True
@@ -149,7 +149,7 @@ def test_utc_date_validation_and_deterministic_selection() -> None:
 
 @pytest.mark.skipif(not _db_reachable(), reason="Local Supabase PostgreSQL (127.0.0.1:54322) not reachable")
 def test_daily_puzzle_assembly_publication_and_idempotency() -> None:
-    with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres") as conn:
+    with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/rocket_test") as conn:
         try:
             bundles, sv_draft = _make_bundles(8)
             sv_approved, approval_rep = approve_score_version_strict(
@@ -325,7 +325,7 @@ def test_daily_puzzle_assembly_publication_and_idempotency() -> None:
 
             # Same-date concurrent publication across two independent connections
             def _publish_on_new_conn(target_d: str) -> str:
-                with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres") as c2:
+                with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/rocket_test") as c2:
                     c2.execute("SET LOCAL ROLE rocket_importer")
                     rep = assemble_and_publish_daily_puzzle(
                         conn=c2,

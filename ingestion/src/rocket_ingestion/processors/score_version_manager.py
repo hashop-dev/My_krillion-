@@ -71,45 +71,95 @@ def validate_score_version_for_approval(
                 )
 
     checked_q = 0
-    assigned_q = 0
+    assigned_rarities = 0
     if bundles is not None:
         rarity_map = rarities or {}
         for b in bundles:
             if b.editorial_status != "approved":
                 continue
             checked_q += 1
-            rar = rarity_map.get(b.question_id) or b.rarity
-            if rar is None or rar.status == "unresolved" or not rar.tier_code or rar.points is None:
-                issues.append(
-                    ScoreVersionValidationIssue(
-                        code="MISSING_RARITY_ASSIGNMENT",
-                        message=f"Approved question {b.question_id} lacks a resolved rarity assignment",
+            if b.answer_reviews:
+                approved_entries = [
+                    ar for ar in b.answer_reviews if ar.editorial_status == "approved"
+                ]
+                if not approved_entries:
+                    issues.append(
+                        ScoreVersionValidationIssue(
+                            code="MISSING_RARITY_ASSIGNMENT",
+                            message=f"Approved question {b.question_id} has no approved answers",
+                        )
                     )
-                )
-                continue
-            if rar.score_version_id != score_version.score_version_id:
-                issues.append(
-                    ScoreVersionValidationIssue(
-                        code="INCONSISTENT_SCORE_VERSION",
-                        message=(
-                            f"Question {b.question_id} rarity references score_version_id "
-                            f"{rar.score_version_id!r}, expected {score_version.score_version_id!r}"
-                        ),
+                    continue
+                for ar in approved_entries:
+                    rar = ar.rarity
+                    if rar is None or rar.status == "unresolved" or not rar.tier_code or rar.points is None:
+                        issues.append(
+                            ScoreVersionValidationIssue(
+                                code="MISSING_RARITY_ASSIGNMENT",
+                                message=(
+                                    f"Approved question {b.question_id} answer "
+                                    f"{ar.answer.display_label!r} lacks a resolved rarity assignment"
+                                ),
+                            )
+                        )
+                        continue
+                    if rar.score_version_id != score_version.score_version_id:
+                        issues.append(
+                            ScoreVersionValidationIssue(
+                                code="INCONSISTENT_SCORE_VERSION",
+                                message=(
+                                    f"Question {b.question_id} answer {ar.answer.display_label!r} rarity "
+                                    f"references score_version_id {rar.score_version_id!r}, "
+                                    f"expected {score_version.score_version_id!r}"
+                                ),
+                            )
+                        )
+                        continue
+                    if rar.tier_code not in tier_cfg or tier_cfg[rar.tier_code] != rar.points:
+                        issues.append(
+                            ScoreVersionValidationIssue(
+                                code="INCONSISTENT_TIER_POINTS",
+                                message=(
+                                    f"Question {b.question_id} answer {ar.answer.display_label!r} tier "
+                                    f"{rar.tier_code!r} ({rar.points}) does not match score_version tier_config"
+                                ),
+                            )
+                        )
+                        continue
+                    assigned_rarities += 1
+            else:
+                rar = rarity_map.get(b.question_id) or b.rarity
+                if rar is None or rar.status == "unresolved" or not rar.tier_code or rar.points is None:
+                    issues.append(
+                        ScoreVersionValidationIssue(
+                            code="MISSING_RARITY_ASSIGNMENT",
+                            message=f"Approved question {b.question_id} lacks a resolved rarity assignment",
+                        )
                     )
-                )
-                continue
-            if rar.tier_code not in tier_cfg or tier_cfg[rar.tier_code] != rar.points:
-                issues.append(
-                    ScoreVersionValidationIssue(
-                        code="INCONSISTENT_TIER_POINTS",
-                        message=(
-                            f"Question {b.question_id} tier {rar.tier_code!r} ({rar.points}) "
-                            f"does not match score_version tier_config"
-                        ),
+                    continue
+                if rar.score_version_id != score_version.score_version_id:
+                    issues.append(
+                        ScoreVersionValidationIssue(
+                            code="INCONSISTENT_SCORE_VERSION",
+                            message=(
+                                f"Question {b.question_id} rarity references score_version_id "
+                                f"{rar.score_version_id!r}, expected {score_version.score_version_id!r}"
+                            ),
+                        )
                     )
-                )
-                continue
-            assigned_q += 1
+                    continue
+                if rar.tier_code not in tier_cfg or tier_cfg[rar.tier_code] != rar.points:
+                    issues.append(
+                        ScoreVersionValidationIssue(
+                            code="INCONSISTENT_TIER_POINTS",
+                            message=(
+                                f"Question {b.question_id} tier {rar.tier_code!r} ({rar.points}) "
+                                f"does not match score_version tier_config"
+                            ),
+                        )
+                    )
+                    continue
+                assigned_rarities += 1
 
     valid = len(issues) == 0
     return ScoreVersionApprovalReport(
@@ -119,7 +169,7 @@ def validate_score_version_for_approval(
         valid=valid,
         issues=issues,
         checked_questions_count=checked_q,
-        assigned_rarity_count=assigned_q,
+        assigned_rarity_count=assigned_rarities,
         approved_by=score_version.approved_by,
         approved_at=score_version.approved_at,
         summary=(
@@ -173,31 +223,44 @@ def approve_score_version_strict(
         raise ValueError(f"Score version {score_version.version_name!r} failed validation: {summary_msg}")
 
     expected_hashes: list[str] = []
-    # Use canonical question_text+answer content_hash when bundles are provided
+    # Use deterministic single- or multi-answer content_hash when bundles are provided
     if bundles:
-        from rocket_ingestion.models.question_candidate import compute_question_content_hash
+        from rocket_ingestion.models.question_candidate import compute_multi_answer_content_hash
         from rocket_ingestion.processors.text_normalizer import (
             normalize_answer_alias_candidate,
             normalize_comparison_key,
             normalize_display_label,
         )
 
-        expected_hashes = sorted(
-            {
-                compute_question_content_hash(
+        computed_hashes: set[str] = set()
+        for b in bundles:
+            if b.editorial_status != "approved":
+                continue
+            if b.answer_reviews:
+                ans_norms = [
+                    normalize_answer_alias_candidate(
+                        normalize_display_label(ar.answer.display_label), locale=b.locale
+                    )
+                    for ar in b.answer_reviews
+                    if ar.editorial_status == "approved"
+                ]
+            else:
+                ans_norms = [
+                    normalize_answer_alias_candidate(
+                        normalize_display_label(b.canonical_answer.display_label), locale=b.locale
+                    )
+                ]
+            computed_hashes.add(
+                compute_multi_answer_content_hash(
                     normalized_question=normalize_comparison_key(
                         normalize_display_label(b.question_text), locale=b.locale
                     ),
-                    normalized_answer=normalize_answer_alias_candidate(
-                        normalize_display_label(b.canonical_answer.display_label), locale=b.locale
-                    ),
+                    normalized_answers=ans_norms,
                     locale=b.locale,
                     category=b.category,
                 )
-                for b in bundles
-                if b.editorial_status == "approved"
-            }
-        )
+            )
+        expected_hashes = sorted(computed_hashes)
 
     approved = approve_score_version(score_version=score_version, reviewer_id=reviewer_id.strip())
     cfg_hash = compute_score_version_config_sha256(
@@ -307,10 +370,15 @@ def activate_score_version_in_db(
         )
         rar_row = cur.fetchone()
         rar_count = int(str(rar_row[0])) if rar_row else 0
-        if rar_count != len(expected_set):
+        expected_rar_count = (
+            approval_report.assigned_rarity_count
+            if approval_report.assigned_rarity_count > 0
+            else len(expected_set)
+        )
+        if rar_count != expected_rar_count:
             raise ValueError(
                 f"Rarity assignment count mismatch for ({mode}, v{version_number}): "
-                f"expected {len(expected_set)}, found {rar_count}"
+                f"expected {expected_rar_count}, found {rar_count}"
             )
 
         cur.execute(

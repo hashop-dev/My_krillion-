@@ -10,7 +10,7 @@ from rocket_ingestion.models.curation import (
     RarityAuditEntry,
     ScoreVersionRecord,
 )
-from rocket_ingestion.models.question_candidate import QuestionCandidate
+from rocket_ingestion.models.question_candidate import CanonicalAnswer, QuestionCandidate
 
 
 def create_score_version(
@@ -123,6 +123,89 @@ def assign_manual_rarity(
         assignment_id=assignment_id,
         question_id=question.question_id,
         canonical_answer_label=question.canonical_answer.display_label,
+        canonical_answer_key=question.canonical_answer.normalized_label,
+        score_version_id=score_version.score_version_id,
+        score_version_name=score_version.version_name,
+        tier_code=tier_code,
+        points=points,
+        rationale=rationale.strip(),
+        status="draft",
+        reviewer_id=reviewer_id,
+        assigned_at=now,
+        audit_history=[*(existing.audit_history if existing else []), entry],
+    )
+
+
+def assign_answer_rarity(
+    *,
+    question_id: str,
+    answer: CanonicalAnswer,
+    score_version: ScoreVersionRecord,
+    tier_code: str | None,
+    rationale: str,
+    reviewer_id: str,
+    existing: RarityAssignment | None = None,
+) -> RarityAssignment:
+    """
+    Assigns a manual editorial rarity tier to one specific `CanonicalAnswer` of a
+    single- or multi-answer question under a `draft` ScoreVersionRecord.
+    Rarity is independent of question difficulty and never guesses missing tiers.
+    """
+    if score_version.status != "draft":
+        raise ValueError(
+            f"Score version {score_version.version_name!r} is {score_version.status!r} and immutable; "
+            "create a new draft score version to modify rarity assignments."
+        )
+    if not rationale.strip():
+        raise ValueError("Rarity assignment requires a non-empty rationale")
+
+    now = datetime.now(UTC)
+    ans_key = answer.answer_id or answer.normalized_label
+    assignment_id = (
+        existing.assignment_id
+        if existing
+        else f"rar_{hashlib.sha256(f'{question_id}:{ans_key}:{score_version.score_version_id}'.encode()).hexdigest()[:16]}"
+    )
+
+    if not score_version.tier_config or not tier_code or tier_code not in score_version.tier_config:
+        entry = RarityAuditEntry(
+            timestamp=now,
+            actor=reviewer_id,
+            action="marked_unresolved",
+            tier_code=tier_code,
+            points=None,
+            rationale=rationale.strip(),
+        )
+        return RarityAssignment(
+            assignment_id=assignment_id,
+            question_id=question_id,
+            canonical_answer_label=answer.display_label,
+            canonical_answer_key=answer.normalized_label,
+            score_version_id=score_version.score_version_id,
+            score_version_name=score_version.version_name,
+            tier_code=tier_code,
+            points=None,
+            rationale=rationale.strip(),
+            status="unresolved",
+            reviewer_id=reviewer_id,
+            assigned_at=now,
+            audit_history=[*(existing.audit_history if existing else []), entry],
+        )
+
+    points = score_version.tier_config[tier_code]
+    entry = RarityAuditEntry(
+        timestamp=now,
+        actor=reviewer_id,
+        action="assigned_tier",
+        tier_code=tier_code,
+        points=points,
+        rationale=rationale.strip(),
+    )
+    return RarityAssignment(
+        assignment_id=assignment_id,
+        question_id=question_id,
+        canonical_answer_label=answer.display_label,
+        canonical_answer_key=answer.normalized_label,
         score_version_id=score_version.score_version_id,
         score_version_name=score_version.version_name,
         tier_code=tier_code,

@@ -21,7 +21,7 @@ from rocket_ingestion.models.question_candidate import CanonicalAnswer
 def _db_reachable() -> bool:
     try:
         with psycopg.connect(
-            "postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres",
+            "postgresql://supabase_admin:postgres@127.0.0.1:54322/rocket_test",
             connect_timeout=2,
         ):
             return True
@@ -126,7 +126,7 @@ def _bundle(
 
 @pytest.mark.skipif(not _db_reachable(), reason="Local Supabase PostgreSQL (127.0.0.1:54322) not reachable")
 def test_pg_importer_refuses_non_importer_role() -> None:
-    with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres") as conn:
+    with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/rocket_test") as conn:
         b, sv = _bundle(
             qid="q_role_001", prompt="What is the capital of Japan?", answer="Tokyo", answer_qid="Q1490"
         )
@@ -141,7 +141,7 @@ def test_pg_importer_refuses_non_importer_role() -> None:
 
 @pytest.mark.skipif(not _db_reachable(), reason="Local Supabase PostgreSQL (127.0.0.1:54322) not reachable")
 def test_pg_importer_import_rerun_and_rollback_as_rocket_importer() -> None:
-    with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres") as conn:
+    with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/rocket_test") as conn:
         try:
             conn.execute("SET LOCAL ROLE rocket_importer")
             b1, sv = _bundle(
@@ -216,7 +216,7 @@ def test_pg_importer_import_rerun_and_rollback_as_rocket_importer() -> None:
 
 @pytest.mark.skipif(not _db_reachable(), reason="Local Supabase PostgreSQL (127.0.0.1:54322) not reachable")
 def test_pg_importer_scoped_alias_promotion_preserves_preexisting_pending_aliases() -> None:
-    with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres") as conn:
+    with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/rocket_test") as conn:
         try:
             # Seed an existing entity with a pre-existing 'pending' alias
             ent_id = str(

@@ -26,7 +26,18 @@
 
 ---
 
-## 3. Transaction Boundaries, Idempotency & Failure Handling
+## 3. Multi-Answer Import Flow (Phase A)
+
+When an `EditorialReviewBundle` contains `answer_reviews` (multiple valid answers for one open-ended prompt):
+
+1. **Strict Editorial & Rarity Gating (`mapper.py`):** Any answer still in `pending_review` rejects the bundle (`rejected_unapproved`); explicitly `rejected` answers are excluded; at least one answer must be `approved`; every approved answer must have valid normalization, matching evidence with an approved license, and a resolved `RarityAssignment` matching `score_version.tier_config`. Duplicate canonical answers are rejected (`rejected_conflict`).
+2. **Atomic Per-Answer Insertion (`pg_importer.py`):** Within the same transaction/savepoint as the parent `questions` and `question_revisions` rows, `RocketPostgresImporter` resolves or inserts each approved answer's `entities` row (rejecting duplicate `entity_id` within the same question), inserts one `question_answers` row per answer (`pending`), inserts each answer's approved `accepted_aliases` (`pending`), promotes all newly inserted mappings and newly inserted alias IDs atomically, and inserts one `rarity_scores` row per `mapping_id` with that answer's individual `tier_code`, `points`, and `rationale`.
+3. **Score-Version Activation Completeness (`score_version_manager.py`):** `approve_score_version_strict` records `assigned_rarity_count` across all approved answers of all approved bundles, and `activate_score_version_in_db` verifies exact `rarity_scores` count equality in PostgreSQL before activating the score version.
+4. **Backward Compatibility:** Legacy single-answer bundles (where `answer_reviews` is empty) continue through the exact same code path via `bundle.effective_answer_reviews()` without requiring manual conversion.
+
+---
+
+## 4. Transaction Boundaries, Idempotency & Failure Handling
 
 - **Duplicate Reruns:** `question_revisions.content_hash` is checked before insertion; existing questions return `skipped_duplicate`.
 - **Per-Unit Savepoints (`atomic_batch=False`):** Each unit runs in its own `SAVEPOINT`, isolating conflicts or constraint failures without corrupting valid units.

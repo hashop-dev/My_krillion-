@@ -39,7 +39,7 @@ from rocket_ingestion.storage.raw_store import RawStore
 def _db_reachable() -> bool:
     try:
         with psycopg.connect(
-            "postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres",
+            "postgresql://supabase_admin:postgres@127.0.0.1:54322/rocket_test",
             connect_timeout=2,
         ):
             return True
@@ -185,7 +185,7 @@ def test_d5d_full_end_to_end_pipeline_and_publication(tmp_path: Path) -> None:
         for b in bundles
     ]
 
-    with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres") as conn:
+    with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/rocket_test") as conn:
         try:
             # 5. D5-B: Import into PostgreSQL as rocket_importer
             conn.execute("SET LOCAL ROLE rocket_importer")

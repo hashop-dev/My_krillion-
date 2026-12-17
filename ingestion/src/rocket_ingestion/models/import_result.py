@@ -40,6 +40,18 @@ class MappedAlias(BaseModel):
     alias_type: str
 
 
+class MappedAnswerUnit(BaseModel):
+    """One validated, editorially approved canonical answer with its own rarity and aliases."""
+
+    entity: MappedEntity
+    normalized_answer: str
+    evidence: str
+    aliases: list[MappedAlias] = Field(default_factory=list)
+    tier_code: str
+    points: int = Field(ge=0)
+    rarity_rationale: str
+
+
 class MappedProductionUnit(BaseModel):
     """Fully validated, schema-aligned unit ready for `rocket_importer` PostgreSQL insertion."""
 
@@ -59,6 +71,7 @@ class MappedProductionUnit(BaseModel):
     tier_code: str
     points: int = Field(ge=0)
     rarity_rationale: str
+    answers: list[MappedAnswerUnit] = Field(default_factory=list)
 
 
 class ImportUnitReport(BaseModel):

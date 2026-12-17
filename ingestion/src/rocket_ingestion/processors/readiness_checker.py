@@ -92,20 +92,96 @@ def evaluate_content_readiness(
                     )
                 )
 
-        # Canonical answer
-        try:
-            normalize_answer_alias_candidate(b.canonical_answer.display_label, locale=b.locale)
-        except ValueError as exc:
-            q_blockers.append(
-                ReadinessBlocker(
-                    question_id=qid,
-                    blocker_code="INVALID_CANONICAL_ANSWER",
-                    message=str(exc),
+        # Canonical answer(s), aliases, difficulty & per-answer rarity
+        effective_answers = b.effective_answer_reviews()
+        if b.answer_reviews:
+            pending_ans = [ar for ar in effective_answers if ar.editorial_status == "pending_review"]
+            approved_ans = [ar for ar in effective_answers if ar.editorial_status == "approved"]
+            if pending_ans:
+                q_blockers.append(
+                    ReadinessBlocker(
+                        question_id=qid,
+                        blocker_code="UNAPPROVED_ANSWERS_PENDING",
+                        message=f"{len(pending_ans)} answer(s) still pending editorial review",
+                    )
                 )
-            )
+            if not approved_ans:
+                q_blockers.append(
+                    ReadinessBlocker(
+                        question_id=qid,
+                        blocker_code="NO_APPROVED_ANSWERS",
+                        message="No editorially approved canonical answers found",
+                    )
+                )
+            checked_answers = approved_ans
+        else:
+            checked_answers = effective_answers
 
-        # Pending aliases
-        if b.pending_aliases:
+        seen_ans_norms: set[str] = set()
+        for ar in checked_answers:
+            try:
+                norm_a = normalize_answer_alias_candidate(ar.answer.display_label, locale=b.locale)
+                if norm_a in seen_ans_norms:
+                    q_blockers.append(
+                        ReadinessBlocker(
+                            question_id=qid,
+                            blocker_code="DUPLICATE_CANONICAL_ANSWER",
+                            message=f"Duplicate canonical answer {ar.answer.display_label!r}",
+                        )
+                    )
+                seen_ans_norms.add(norm_a)
+            except ValueError as exc:
+                q_blockers.append(
+                    ReadinessBlocker(
+                        question_id=qid,
+                        blocker_code="INVALID_CANONICAL_ANSWER",
+                        message=str(exc),
+                    )
+                )
+
+            if ar.pending_aliases:
+                q_blockers.append(
+                    ReadinessBlocker(
+                        question_id=qid,
+                        blocker_code="UNAPPROVED_ALIASES_PENDING",
+                        message=(
+                            f"{len(ar.pending_aliases)} alias candidate(s) still pending editorial "
+                            f"review for answer {ar.answer.display_label!r}"
+                        ),
+                    )
+                )
+
+            if (
+                ar.rarity is None
+                or ar.rarity.status == "unresolved"
+                or not ar.rarity.tier_code
+                or ar.rarity.points is None
+            ):
+                q_blockers.append(
+                    ReadinessBlocker(
+                        question_id=qid,
+                        blocker_code="MISSING_RARITY",
+                        message=f"Rarity assignment is missing or unresolved for answer {ar.answer.display_label!r}",
+                    )
+                )
+            elif score_version is not None and (
+                not score_version.tier_config or ar.rarity.tier_code not in score_version.tier_config
+            ):
+                q_blockers.append(
+                    ReadinessBlocker(
+                        question_id=qid,
+                        blocker_code="UNKNOWN_RARITY_TIER",
+                        message=(
+                            f"Tier {ar.rarity.tier_code!r} for answer {ar.answer.display_label!r} "
+                            f"not in score_version {score_version.version_name!r}"
+                        ),
+                    )
+                )
+
+        # Top-level pending aliases (legacy single-answer safety)
+        if not b.answer_reviews and b.pending_aliases and not any(
+            blk.blocker_code == "UNAPPROVED_ALIASES_PENDING" for blk in q_blockers
+        ):
             q_blockers.append(
                 ReadinessBlocker(
                     question_id=qid,
@@ -114,7 +190,7 @@ def evaluate_content_readiness(
                 )
             )
 
-        # Difficulty & Rarity
+        # Difficulty
         if b.difficulty is None:
             q_blockers.append(
                 ReadinessBlocker(
@@ -123,30 +199,6 @@ def evaluate_content_readiness(
                     message="Missing difficulty classification",
                 )
             )
-
-        if (
-            b.rarity is None
-            or b.rarity.status == "unresolved"
-            or not b.rarity.tier_code
-            or b.rarity.points is None
-        ):
-            q_blockers.append(
-                ReadinessBlocker(
-                    question_id=qid,
-                    blocker_code="MISSING_RARITY",
-                    message="Rarity assignment is missing or unresolved",
-                )
-            )
-        elif score_version is not None and (
-            not score_version.tier_config or b.rarity.tier_code not in score_version.tier_config
-        ):
-                q_blockers.append(
-                    ReadinessBlocker(
-                        question_id=qid,
-                        blocker_code="UNKNOWN_RARITY_TIER",
-                        message=f"Tier {b.rarity.tier_code!r} not in score_version {score_version.version_name!r}",
-                    )
-                )
 
         if q_blockers:
             blocked_ids.append(qid)

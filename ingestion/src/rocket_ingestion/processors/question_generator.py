@@ -11,6 +11,8 @@ from rocket_ingestion.models.normalized_record import NormalizedEntityRecord
 from rocket_ingestion.models.question_candidate import (
     CanonicalAnswer,
     QuestionCandidate,
+    compute_answer_id,
+    compute_multi_answer_content_hash,
     compute_question_content_hash,
 )
 from rocket_ingestion.processors.text_normalizer import normalize_comparison_key
@@ -171,5 +173,127 @@ class TemplateQuestionGenerator(QuestionGenerator):
                         content_hash=content_hash,
                     )
                 )
+
+        return candidates
+
+
+@dataclass(frozen=True)
+class SetQuestionSpec:
+    """Declarative specification for an evidence-backed open-ended set-aggregation prompt."""
+
+    template_id: str
+    prompt: str
+    category: str
+    predicate_id: str
+    object_value_match: str
+    inclusion_criterion: str
+    subject_entity_id: str
+    min_answers: int = 3
+    locale: str = "en"
+
+
+class SetAggregationQuestionGenerator(QuestionGenerator):
+    """
+    Deterministic evidence-backed set-aggregation question generator (Phase B).
+    Groups multiple verified `ExtractedFact`s sharing `(predicate_id, object_value)`
+    into one open-ended multi-answer `QuestionCandidate`.
+    Never fabricates answers or emits sets below `min_answers`.
+    """
+
+    generation_method = "set_aggregation"
+    generation_version = "1.0.0"
+
+    def __init__(self, specs: list[SetQuestionSpec]) -> None:
+        self.specs = specs
+
+    def generate(
+        self,
+        facts: list[ExtractedFact],
+        entities_by_id: dict[str, NormalizedEntityRecord],
+    ) -> list[QuestionCandidate]:
+        candidates: list[QuestionCandidate] = []
+        facts_by_key: dict[tuple[str, str], list[ExtractedFact]] = {}
+        for fact in facts:
+            key = (fact.predicate_id, fact.object_value.strip().lower())
+            facts_by_key.setdefault(key, []).append(fact)
+
+        for spec in self.specs:
+            matching_facts = facts_by_key.get(
+                (spec.predicate_id, spec.object_value_match.strip().lower()), []
+            )
+            answers: list[CanonicalAnswer] = []
+            evidences = []
+            source_refs = []
+            seen_norms: set[str] = set()
+            seen_ev_ids: set[str] = set()
+            seen_ref_keys: set[tuple[str, str]] = set()
+
+            for fact in sorted(matching_facts, key=lambda f: f.subject_label.lower()):
+                ent = entities_by_id.get(fact.subject_entity_id)
+                if ent is None or not ent.source_references or not fact.evidence:
+                    continue
+                norm_label = normalize_comparison_key(ent.canonical_label, locale=spec.locale)
+                if norm_label in seen_norms:
+                    continue
+                seen_norms.add(norm_label)
+
+                src_id = ent.external_ids.get("wikidata_qid") or ent.source_references[0].source_record_id
+                answers.append(
+                    CanonicalAnswer(
+                        answer_id=compute_answer_id(src_id, norm_label),
+                        entity_id=ent.entity_id,
+                        display_label=ent.canonical_label,
+                        normalized_label=norm_label,
+                        answer_type="entity",
+                        source_identifier=src_id,
+                        evidence_ids=[ev.evidence_id for ev in fact.evidence],
+                        source_references=list(ent.source_references),
+                    )
+                )
+                for ev in fact.evidence:
+                    if ev.evidence_id not in seen_ev_ids:
+                        seen_ev_ids.add(ev.evidence_id)
+                        evidences.append(ev)
+                for ref in ent.source_references:
+                    rk = (ref.source, ref.source_record_id)
+                    if rk not in seen_ref_keys:
+                        seen_ref_keys.add(rk)
+                        source_refs.append(ref)
+
+            if len(answers) < spec.min_answers or not evidences or not source_refs:
+                continue
+
+            norm_prompt = normalize_comparison_key(spec.prompt, locale=spec.locale)
+            content_hash = compute_multi_answer_content_hash(
+                normalized_question=norm_prompt,
+                normalized_answers=[a.normalized_label for a in answers],
+                locale=spec.locale,
+                category=spec.category,
+            )
+            qid_seed = f"set:{spec.template_id}:{spec.predicate_id}:{spec.object_value_match.lower()}"
+            question_id = f"qcand_{hashlib.sha256(qid_seed.encode()).hexdigest()[:16]}"
+            fact_id = f"fact_set_{hashlib.sha256(qid_seed.encode()).hexdigest()[:16]}"
+
+            candidates.append(
+                QuestionCandidate(
+                    question_id=question_id,
+                    fact_id=fact_id,
+                    question_text=spec.prompt,
+                    locale=spec.locale,
+                    category=spec.category,
+                    difficulty_placeholder=2,
+                    subject_entity_id=spec.subject_entity_id,
+                    canonical_answer=answers[0],
+                    accepted_answers=answers,
+                    evidence=evidences,
+                    generation_method=self.generation_method,
+                    generation_version=self.generation_version,
+                    template_id=spec.template_id,
+                    validation_status="validated",
+                    editorial_status="pending_review",
+                    source_references=source_refs,
+                    content_hash=content_hash,
+                )
+            )
 
         return candidates

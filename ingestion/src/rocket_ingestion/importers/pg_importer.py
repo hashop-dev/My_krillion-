@@ -14,6 +14,8 @@ from rocket_ingestion.models.curation import EditorialReviewBundle, ScoreVersion
 from rocket_ingestion.models.import_result import (
     ImportManifest,
     ImportUnitReport,
+    MappedAnswerUnit,
+    MappedEntity,
     MappedProductionUnit,
 )
 from rocket_ingestion.models.normalized_record import NormalizedEntityRecord
@@ -223,8 +225,22 @@ class RocketPostgresImporter:
                 )
                 source_id = str(cur.fetchone()[0])  # type: ignore[index]
 
-            # 3. Resolve or insert entity (strict conflict detection)
-            entity_id = self._resolve_or_insert_entity(cur, unit)
+            # 3. Resolve answer list (multi-answer or legacy single-answer fallback)
+            answer_units: list[MappedAnswerUnit] = (
+                list(unit.answers)
+                if unit.answers
+                else [
+                    MappedAnswerUnit(
+                        entity=unit.entity,
+                        normalized_answer=unit.entity.canonical_label.lower(),
+                        evidence=unit.evidence,
+                        aliases=list(unit.aliases),
+                        tier_code=unit.tier_code,
+                        points=unit.points,
+                        rarity_rationale=unit.rarity_rationale,
+                    )
+                ]
+            )
 
             # 4. Resolve or insert draft score_version
             cur.execute(
@@ -289,45 +305,62 @@ class RocketPostgresImporter:
                 ),
             )
 
-            # 6. Insert pending question_answers + accepted_aliases
-            cur.execute(
-                """
-                INSERT INTO public.question_answers (
-                    question_id, question_revision, entity_id, evidence, approval_status
-                )
-                VALUES (%s, 1, %s, %s, 'pending')
-                RETURNING mapping_id::text
-                """,
-                (db_question_id, entity_id, unit.evidence),
-            )
-            mapping_id = str(cur.fetchone()[0])  # type: ignore[index]
-
+            # 6. Resolve entities & insert pending question_answers + accepted_aliases for every approved answer
+            seen_entity_ids: set[str] = set()
+            entity_ids: list[str] = []
+            mapping_entries: list[tuple[str, MappedAnswerUnit]] = []
             inserted_alias_ids: list[str] = []
-            for alias in unit.aliases:
+
+            for ans_unit in answer_units:
+                entity_id = self._resolve_or_insert_entity(cur, ans_unit.entity)
+                if entity_id in seen_entity_ids:
+                    raise EntityConflictError(
+                        f"Duplicate answer entity {entity_id} ({ans_unit.entity.canonical_label!r}) "
+                        f"within question {unit.staging_question_id}"
+                    )
+                seen_entity_ids.add(entity_id)
+                entity_ids.append(entity_id)
+
                 cur.execute(
                     """
-                    INSERT INTO public.accepted_aliases (
-                        entity_id, alias_text, normalized_alias, locale, alias_type, source_id, approval_status
+                    INSERT INTO public.question_answers (
+                        question_id, question_revision, entity_id, evidence, approval_status
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, 'pending')
-                    ON CONFLICT (entity_id, locale, normalized_alias) DO NOTHING
-                    RETURNING alias_id::text
+                    VALUES (%s, 1, %s, %s, 'pending')
+                    RETURNING mapping_id::text
                     """,
-                    (
-                        entity_id,
-                        alias.alias_text,
-                        alias.normalized_alias,
-                        alias.locale,
-                        alias.alias_type,
-                        source_id,
-                    ),
+                    (db_question_id, entity_id, ans_unit.evidence),
                 )
-                al_row = cur.fetchone()
-                if al_row is not None:
-                    inserted_alias_ids.append(str(al_row[0]))
+                mapping_id = str(cur.fetchone()[0])  # type: ignore[index]
+                mapping_entries.append((mapping_id, ans_unit))
 
-            # 7. Promote question, revision, answer mapping, and pending aliases BEFORE inserting rarity_scores
-            # (guard_question_answers_update blocks mutating approved_at once rarity_scores references mapping_id)
+                for alias in ans_unit.aliases:
+                    cur.execute(
+                        """
+                        INSERT INTO public.accepted_aliases (
+                            entity_id, alias_text, normalized_alias, locale, alias_type, source_id, approval_status
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, 'pending')
+                        ON CONFLICT (entity_id, locale, normalized_alias) DO NOTHING
+                        RETURNING alias_id::text
+                        """,
+                        (
+                            entity_id,
+                            alias.alias_text,
+                            alias.normalized_alias,
+                            alias.locale,
+                            alias.alias_type,
+                            source_id,
+                        ),
+                    )
+                    al_row = cur.fetchone()
+                    if al_row is not None:
+                        inserted_alias_ids.append(str(al_row[0]))
+
+            mapping_ids = [mid for mid, _ in mapping_entries]
+
+            # 7. Promote question, revision, all inserted answer mappings, and inserted pending aliases
+            # BEFORE inserting rarity_scores (guard_question_answers_update blocks mutating approved_at afterward)
             cur.execute(
                 """
                 UPDATE public.question_revisions
@@ -348,9 +381,9 @@ class RocketPostgresImporter:
                 """
                 UPDATE public.question_answers
                 SET approval_status = 'approved', approved_at = clock_timestamp()
-                WHERE mapping_id = %s
+                WHERE mapping_id = ANY(%s::uuid[])
                 """,
-                (mapping_id,),
+                (mapping_ids,),
             )
             if inserted_alias_ids:
                 cur.execute(
@@ -362,39 +395,45 @@ class RocketPostgresImporter:
                     (inserted_alias_ids,),
                 )
 
-            # 8. Insert rarity_scores under draft score_version
-            cur.execute(
-                """
-                INSERT INTO public.rarity_scores (
-                    mapping_id, score_version_id, tier_code, points, rationale, source_kind
+            # 8. Insert individual rarity_scores for every approved answer mapping under draft score_version
+            for mapping_id, ans_unit in mapping_entries:
+                cur.execute(
+                    """
+                    INSERT INTO public.rarity_scores (
+                        mapping_id, score_version_id, tier_code, points, rationale, source_kind
+                    )
+                    VALUES (%s, %s, %s, %s, %s, 'editorial')
+                    """,
+                    (
+                        mapping_id,
+                        score_version_id,
+                        ans_unit.tier_code,
+                        ans_unit.points,
+                        ans_unit.rarity_rationale,
+                    ),
                 )
-                VALUES (%s, %s, %s, %s, %s, 'editorial')
-                """,
-                (
-                    mapping_id,
-                    score_version_id,
-                    unit.tier_code,
-                    unit.points,
-                    unit.rarity_rationale,
-                ),
-            )
 
         return ImportUnitReport(
             question_id=unit.staging_question_id,
             status="imported",
             reason="Imported and promoted atomically as rocket_importer",
             db_question_id=db_question_id,
-            db_entity_id=entity_id,
-            db_mapping_id=mapping_id,
+            db_entity_id=entity_ids[0],
+            db_mapping_id=mapping_ids[0],
             db_score_version_id=score_version_id,
+            details={
+                "answer_count": len(mapping_ids),
+                "mapping_ids": mapping_ids,
+                "entity_ids": entity_ids,
+            },
         )
 
     @staticmethod
     def _resolve_or_insert_entity(
         cur: psycopg.Cursor[tuple[object, ...]],
-        unit: MappedProductionUnit,
+        entity: MappedEntity,
     ) -> str:
-        qid = unit.entity.external_ids.get("wikidata_qid")
+        qid = entity.external_ids.get("wikidata_qid")
         if qid:
             cur.execute(
                 """
@@ -410,13 +449,13 @@ class RocketPostgresImporter:
             if row is not None:
                 ent_id, ent_type, canon, loc = str(row[0]), str(row[1]), str(row[2]), str(row[3])
                 if (
-                    ent_type != unit.entity.entity_type
-                    or loc != unit.entity.locale
-                    or canon.lower() != unit.entity.canonical_label.lower()
+                    ent_type != entity.entity_type
+                    or loc != entity.locale
+                    or canon.lower() != entity.canonical_label.lower()
                 ):
                     raise EntityConflictError(
                         f"Existing entity {ent_id} for {qid} conflicts with incoming "
-                        f"({unit.entity.entity_type}, {unit.entity.canonical_label}, {unit.entity.locale})"
+                        f"({entity.entity_type}, {entity.canonical_label}, {entity.locale})"
                     )
                 return ent_id
 
@@ -430,7 +469,7 @@ class RocketPostgresImporter:
               AND canonical_label = %s
             LIMIT 1
             """,
-            (unit.entity.locale, unit.entity.entity_type, unit.entity.canonical_label),
+            (entity.locale, entity.entity_type, entity.canonical_label),
         )
         label_row = cur.fetchone()
         if label_row is not None:
@@ -439,7 +478,7 @@ class RocketPostgresImporter:
             existing_qid = existing_ext.get("wikidata_qid")
             if qid and existing_qid and existing_qid != qid:
                 raise EntityConflictError(
-                    f"Existing entity {ent_id} ({unit.entity.canonical_label}) has conflicting QID {existing_qid} vs {qid}"
+                    f"Existing entity {ent_id} ({entity.canonical_label}) has conflicting QID {existing_qid} vs {qid}"
                 )
             return ent_id
 
@@ -450,10 +489,10 @@ class RocketPostgresImporter:
             RETURNING entity_id::text
             """,
             (
-                unit.entity.entity_type,
-                unit.entity.canonical_label,
-                unit.entity.locale,
-                json.dumps(unit.entity.external_ids),
+                entity.entity_type,
+                entity.canonical_label,
+                entity.locale,
+                json.dumps(entity.external_ids),
             ),
         )
         return str(cur.fetchone()[0])  # type: ignore[index]

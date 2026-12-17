@@ -30,6 +30,23 @@ DEFAULT_ALLOWED_PROPERTIES: dict[str, AllowedPropertySpec] = {
     "occupation": AllowedPropertySpec("occupation", "P106", "occupation", "entity"),
     "has_property": AllowedPropertySpec("has_property", "P1552", "has_property", "string"),
     "iso_3166_1_alpha2": AllowedPropertySpec("iso_3166_1_alpha2", "P297", "ISO 3166-1 alpha-2 code", "string"),
+    # Phase B curated set-membership & relational properties (Wikidata CC0-1.0)
+    "instance_of": AllowedPropertySpec("instance_of", "P31", "instance of", "entity"),
+    "subclass_of": AllowedPropertySpec("subclass_of", "P279", "subclass of", "entity"),
+    "parent_astronomical_body": AllowedPropertySpec(
+        "parent_astronomical_body", "P397", "parent astronomical body", "entity"
+    ),
+    "author": AllowedPropertySpec("author", "P50", "author", "entity"),
+    "creator": AllowedPropertySpec("creator", "P170", "creator", "entity"),
+    "discoverer_or_inventor": AllowedPropertySpec(
+        "discoverer_or_inventor", "P61", "discoverer or inventor", "entity"
+    ),
+    "shares_border_with": AllowedPropertySpec(
+        "shares_border_with", "P47", "shares border with", "entity"
+    ),
+    "parent_taxon": AllowedPropertySpec("parent_taxon", "P171", "parent taxon", "entity"),
+    "endemic_to": AllowedPropertySpec("endemic_to", "P183", "endemic to", "entity"),
+    "inception": AllowedPropertySpec("inception", "P571", "inception", "quantity"),
 }
 
 _METADATA_ONLY_KEYS = {"instance_of_qid", "qualifiers"}

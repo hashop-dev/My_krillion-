@@ -9,12 +9,14 @@ from rocket_ingestion.models.curation import EditorialReviewBundle, ScoreVersion
 from rocket_ingestion.models.import_result import (
     ImportUnitReport,
     MappedAlias,
+    MappedAnswerUnit,
     MappedDataSource,
     MappedEntity,
     MappedProductionUnit,
 )
 from rocket_ingestion.models.normalized_record import NormalizedEntityRecord
-from rocket_ingestion.models.question_candidate import compute_question_content_hash
+from rocket_ingestion.models.question_candidate import compute_multi_answer_content_hash
+from rocket_ingestion.processors.answer_validator import APPROVED_LICENSES
 from rocket_ingestion.processors.text_normalizer import (
     normalize_answer_alias_candidate,
     normalize_comparison_key,
@@ -45,9 +47,9 @@ def map_bundle_to_production_unit(
     entities_by_id: dict[str, NormalizedEntityRecord] | None = None,
 ) -> tuple[MappedProductionUnit | None, ImportUnitReport | None]:
     """
-    Validates an `EditorialReviewBundle` and maps it into a `MappedProductionUnit`
-    aligned with Migrations 0002 & 0003.
-    Rejects unapproved, incomplete, or unconfigured-score records without guessing.
+    Validates an `EditorialReviewBundle` (single- or multi-answer) and maps it into a
+    `MappedProductionUnit` aligned with Migrations 0002 & 0003.
+    Rejects unapproved, incomplete, duplicate, or unconfigured-score records without guessing.
     """
     qid = bundle.question_id
 
@@ -81,6 +83,17 @@ def map_bundle_to_production_unit(
             ),
         )
 
+    bad_licenses = [ev.license_id for ev in bundle.evidence if ev.license_id not in APPROVED_LICENSES]
+    if bad_licenses:
+        return (
+            None,
+            ImportUnitReport(
+                question_id=qid,
+                status="rejected_unapproved",
+                reason=f"Unapproved evidence license(s): {sorted(set(bad_licenses))}",
+            ),
+        )
+
     if bundle.difficulty is None:
         return (
             None,
@@ -91,102 +104,45 @@ def map_bundle_to_production_unit(
             ),
         )
 
-    if (
-        bundle.rarity is None
-        or bundle.rarity.status == "unresolved"
-        or not bundle.rarity.tier_code
-        or bundle.rarity.points is None
-    ):
-        return (
-            None,
-            ImportUnitReport(
-                question_id=qid,
-                status="rejected_incomplete",
-                reason="Rarity assignment is missing or unresolved",
-            ),
-        )
-
-    if not score_version.tier_config or bundle.rarity.tier_code not in score_version.tier_config:
-        return (
-            None,
-            ImportUnitReport(
-                question_id=qid,
-                status="rejected_incomplete",
-                reason=f"Rarity tier {bundle.rarity.tier_code!r} is not defined in score_version {score_version.version_name!r}",
-            ),
-        )
-
-    expected_points = score_version.tier_config[bundle.rarity.tier_code]
-    if expected_points != bundle.rarity.points:
-        return (
-            None,
-            ImportUnitReport(
-                question_id=qid,
-                status="rejected_conflict",
-                reason=(
-                    f"Rarity points mismatch for tier {bundle.rarity.tier_code!r}: "
-                    f"bundle={bundle.rarity.points} vs score_version={expected_points}"
-                ),
-            ),
-        )
-
     try:
         prompt = normalize_display_label(bundle.question_text)
-        canon_display = normalize_display_label(bundle.canonical_answer.display_label)
-        canon_norm = normalize_answer_alias_candidate(canon_display, locale=bundle.locale)
     except ValueError as exc:
         return (
             None,
             ImportUnitReport(
                 question_id=qid,
                 status="rejected_incomplete",
-                reason=f"Invalid prompt or canonical answer normalization: {exc}",
+                reason=f"Invalid prompt normalization: {exc}",
             ),
         )
 
-    primary_ref = bundle.source_references[0]
-
-    # Resolve entity metadata (answer entity if entity-backed, else canonical answer label)
-    ans_ent = (
-        (entities_by_id or {}).get(bundle.canonical_answer.entity_id)
-        if bundle.canonical_answer.entity_id
-        else None
-    )
-    if ans_ent is not None:
-        entity_type = ans_ent.entity_type
-        external_ids = dict(ans_ent.external_ids)
-    else:
-        entity_type = "answer_entity" if bundle.canonical_answer.answer_type == "entity" else "value"
-        external_ids = (
-            {"wikidata_qid": bundle.canonical_answer.source_identifier}
-            if bundle.canonical_answer.source_identifier.startswith("Q")
-            else {"source_id": bundle.canonical_answer.source_identifier}
-        )
-
-    mapped_aliases: list[MappedAlias] = []
-    for al in bundle.accepted_aliases:
-        if al.review_status != "approved":
-            continue
-        try:
-            norm_al = normalize_answer_alias_candidate(al.alias_text, locale=al.locale)
-        except ValueError:
-            continue
-        mapped_aliases.append(
-            MappedAlias(
-                alias_text=normalize_display_label(al.alias_text),
-                normalized_alias=norm_al,
-                locale=al.locale,
-                alias_type=ALIAS_TYPE_MAP.get(al.classification, "synonym"),
+    effective_entries = bundle.effective_answer_reviews()
+    if bundle.answer_reviews:
+        pending_answers = [ar for ar in effective_entries if ar.editorial_status == "pending_review"]
+        if pending_answers:
+            return (
+                None,
+                ImportUnitReport(
+                    question_id=qid,
+                    status="rejected_unapproved",
+                    reason=f"{len(pending_answers)} answer(s) are still pending editorial review",
+                ),
             )
-        )
+        approved_entries = [ar for ar in effective_entries if ar.editorial_status == "approved"]
+        if not approved_entries:
+            return (
+                None,
+                ImportUnitReport(
+                    question_id=qid,
+                    status="rejected_unapproved",
+                    reason="No editorially approved answers exist in bundle",
+                ),
+            )
+    else:
+        approved_entries = effective_entries
 
-    content_hash = compute_question_content_hash(
-        normalized_question=normalize_comparison_key(prompt, locale=bundle.locale),
-        normalized_answer=canon_norm,
-        locale=bundle.locale,
-        category=bundle.category,
-    )
-    ordered_evidence = sorted(
+    evidence_by_id = {ev.evidence_id: ev for ev in bundle.evidence}
+    ordered_all_evidence = sorted(
         bundle.evidence,
         key=lambda ev: (
             ev.source,
@@ -196,10 +152,178 @@ def map_bundle_to_production_unit(
             ev.evidence_id,
         ),
     )
-    evidence_summary = json.dumps(
-        [ev.model_dump(mode="json") for ev in ordered_evidence],
+    all_evidence_json = json.dumps(
+        [ev.model_dump(mode="json") for ev in ordered_all_evidence],
         ensure_ascii=False,
         sort_keys=True,
+    )
+
+    mapped_answers: list[MappedAnswerUnit] = []
+    seen_norm_answers: set[str] = set()
+
+    for ar in approved_entries:
+        if (
+            ar.rarity is None
+            or ar.rarity.status == "unresolved"
+            or not ar.rarity.tier_code
+            or ar.rarity.points is None
+        ):
+            return (
+                None,
+                ImportUnitReport(
+                    question_id=qid,
+                    status="rejected_incomplete",
+                    reason=f"Rarity assignment is missing or unresolved for answer {ar.answer.display_label!r}",
+                ),
+            )
+
+        if not score_version.tier_config or ar.rarity.tier_code not in score_version.tier_config:
+            return (
+                None,
+                ImportUnitReport(
+                    question_id=qid,
+                    status="rejected_incomplete",
+                    reason=(
+                        f"Rarity tier {ar.rarity.tier_code!r} for answer {ar.answer.display_label!r} "
+                        f"is not defined in score_version {score_version.version_name!r}"
+                    ),
+                ),
+            )
+
+        expected_points = score_version.tier_config[ar.rarity.tier_code]
+        if expected_points != ar.rarity.points:
+            return (
+                None,
+                ImportUnitReport(
+                    question_id=qid,
+                    status="rejected_conflict",
+                    reason=(
+                        f"Rarity points mismatch for tier {ar.rarity.tier_code!r} "
+                        f"(answer {ar.answer.display_label!r}): "
+                        f"bundle={ar.rarity.points} vs score_version={expected_points}"
+                    ),
+                ),
+            )
+
+        try:
+            canon_display = normalize_display_label(ar.answer.display_label)
+            canon_norm = normalize_answer_alias_candidate(canon_display, locale=bundle.locale)
+        except ValueError as exc:
+            return (
+                None,
+                ImportUnitReport(
+                    question_id=qid,
+                    status="rejected_incomplete",
+                    reason=f"Invalid prompt or canonical answer normalization: {exc}",
+                ),
+            )
+
+        if canon_norm in seen_norm_answers:
+            return (
+                None,
+                ImportUnitReport(
+                    question_id=qid,
+                    status="rejected_conflict",
+                    reason=f"Duplicate canonical answer {canon_display!r} in question {qid}",
+                ),
+            )
+        seen_norm_answers.add(canon_norm)
+
+        ans_ent = (
+            (entities_by_id or {}).get(ar.answer.entity_id)
+            if ar.answer.entity_id
+            else None
+        )
+        if ans_ent is not None:
+            entity_type = ans_ent.entity_type
+            external_ids = dict(ans_ent.external_ids)
+        else:
+            entity_type = "answer_entity" if ar.answer.answer_type == "entity" else "value"
+            external_ids = (
+                {"wikidata_qid": ar.answer.source_identifier}
+                if ar.answer.source_identifier.startswith("Q")
+                else {"source_id": ar.answer.source_identifier}
+            )
+
+        mapped_aliases: list[MappedAlias] = []
+        seen_aliases: set[tuple[str, str]] = set()
+        for al in ar.accepted_aliases:
+            if al.review_status != "approved":
+                continue
+            try:
+                norm_al = normalize_answer_alias_candidate(al.alias_text, locale=al.locale)
+            except ValueError:
+                continue
+            al_key = (al.locale, norm_al)
+            if al_key in seen_aliases:
+                continue
+            seen_aliases.add(al_key)
+            mapped_aliases.append(
+                MappedAlias(
+                    alias_text=normalize_display_label(al.alias_text),
+                    normalized_alias=norm_al,
+                    locale=al.locale,
+                    alias_type=ALIAS_TYPE_MAP.get(al.classification, "synonym"),
+                )
+            )
+
+        # For multi-answer bundles, attach answer-specific evidence records when matched;
+        # preserve full sorted evidence for single-answer bundles.
+        if len(approved_entries) > 1:
+            ans_ev_records = [
+                evidence_by_id[eid] for eid in ar.answer.evidence_ids if eid in evidence_by_id
+            ]
+            if not ans_ev_records:
+                return (
+                    None,
+                    ImportUnitReport(
+                        question_id=qid,
+                        status="rejected_incomplete",
+                        reason=f"Answer {canon_display!r} lacks matching evidence records",
+                    ),
+                )
+            ordered_ans_ev = sorted(
+                ans_ev_records,
+                key=lambda ev: (
+                    ev.source,
+                    ev.source_record_id,
+                    ev.property_id,
+                    ev.supporting_value,
+                    ev.evidence_id,
+                ),
+            )
+            ans_evidence_json = json.dumps(
+                [ev.model_dump(mode="json") for ev in ordered_ans_ev],
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        else:
+            ans_evidence_json = all_evidence_json
+
+        mapped_answers.append(
+            MappedAnswerUnit(
+                entity=MappedEntity(
+                    entity_type=entity_type,
+                    canonical_label=canon_display,
+                    locale=bundle.locale,
+                    external_ids=external_ids,
+                ),
+                normalized_answer=canon_norm,
+                evidence=ans_evidence_json,
+                aliases=mapped_aliases,
+                tier_code=ar.rarity.tier_code,
+                points=ar.rarity.points,
+                rarity_rationale=ar.rarity.rationale,
+            )
+        )
+
+    primary_ref = bundle.source_references[0]
+    primary_answer = mapped_answers[0]
+    content_hash = compute_multi_answer_content_hash(
+        normalized_question=normalize_comparison_key(prompt, locale=bundle.locale),
+        normalized_answers=[ma.normalized_answer for ma in mapped_answers],
+        locale=bundle.locale,
+        category=bundle.category,
     )
 
     unit = MappedProductionUnit(
@@ -212,24 +336,20 @@ def map_bundle_to_production_unit(
             attribution=f"{primary_ref.source} ({primary_ref.license_id})",
             retrieved_at=primary_ref.retrieved_at,
         ),
-        entity=MappedEntity(
-            entity_type=entity_type,
-            canonical_label=canon_display,
-            locale=bundle.locale,
-            external_ids=external_ids,
-        ),
+        entity=primary_answer.entity,
         prompt=prompt,
         category=bundle.category,
         difficulty=DIFFICULTY_TO_SMALLINT[bundle.difficulty.difficulty],
         locale=bundle.locale,
         content_hash=content_hash,
-        evidence=evidence_summary,
-        aliases=mapped_aliases,
+        evidence=primary_answer.evidence if len(mapped_answers) == 1 else all_evidence_json,
+        aliases=primary_answer.aliases,
         score_version_mode=mode,
         score_version_number=version_number,
         tier_config=dict(score_version.tier_config),
-        tier_code=bundle.rarity.tier_code,
-        points=bundle.rarity.points,
-        rarity_rationale=bundle.rarity.rationale,
+        tier_code=primary_answer.tier_code,
+        points=primary_answer.points,
+        rarity_rationale=primary_answer.rarity_rationale,
+        answers=mapped_answers,
     )
     return unit, None

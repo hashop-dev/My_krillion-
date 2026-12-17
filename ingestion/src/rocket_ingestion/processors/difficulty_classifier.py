@@ -10,9 +10,9 @@ from rocket_ingestion.models.question_candidate import QuestionCandidate
 
 DIFFICULTY_CLASSIFIER_VERSION = "diff-rules-1.0.0"
 
-_EASY_PREDICATES = {"P36", "P1552"}  # e.g., country capital, prominent feature
-_MEDIUM_PREDICATES = {"P246", "P297", "P106"}  # chemical symbol, ISO2, occupation
-_HARD_PREDICATES = {"P1086", "P2146"}  # atomic number, orbital period
+_EASY_PREDICATES = {"P36", "P1552", "P31"}  # e.g., country capital, prominent feature, broad instance_of set
+_MEDIUM_PREDICATES = {"P246", "P297", "P106", "P47", "P50", "P170", "P397", "P171", "P279"}
+_HARD_PREDICATES = {"P1086", "P2146", "P61", "P183", "P571"}  # numeric, discoverer, endemic taxon, inception
 
 
 def classify_question_difficulty(

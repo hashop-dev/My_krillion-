@@ -25,7 +25,7 @@ from rocket_ingestion.processors.score_version_manager import (
 def _db_reachable() -> bool:
     try:
         with psycopg.connect(
-            "postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres",
+            "postgresql://supabase_admin:postgres@127.0.0.1:54322/rocket_test",
             connect_timeout=2,
         ):
             return True
@@ -161,7 +161,7 @@ def test_score_version_validation_rules_and_strict_approval() -> None:
 
 @pytest.mark.skipif(not _db_reachable(), reason="Local Supabase PostgreSQL (127.0.0.1:54322) not reachable")
 def test_activate_score_version_in_db_permission_and_lifecycle() -> None:
-    with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres") as conn:
+    with psycopg.connect("postgresql://supabase_admin:postgres@127.0.0.1:54322/rocket_test") as conn:
         try:
             sv_draft = _sv()
             b_ok = _approved_bundle()

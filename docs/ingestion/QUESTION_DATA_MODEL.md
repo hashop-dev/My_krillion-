@@ -129,3 +129,15 @@ The following fields exist solely for pipeline observability, quality gating, an
 Inspecting `DATABASE_SCHEMA.md` against Migrations `0002`–`0005` confirms the implemented migrations are consistent with the approved design, with two important operational details to keep aligned in D2+:
 1. **Strict `rocket_api` Read-Only Content Privileges:** Migration `0005` grants `rocket_api` only `SELECT` on all 10 content/scoring/daily-puzzle tables (`data_sources` through `puzzle_questions`). The ingestion pipeline therefore cannot reuse `rocket_api` and requires a separate `rocket_importer` role.
 2. **Trigger-Enforced Immutability on `approved_at`:** Migration `0005` (`guard_question_revisions_update`, `guard_score_versions_update`, `guard_rarity_scores_write`, `guard_daily_puzzles_update`) locks rows immediately once `approved_at` is set or `status` moves past `'draft'`. Importers must insert all content in `'draft'`/`'pending'` state first or promote atomically in the exact dependency order.
+
+---
+
+## 5. Multi-Answer Open-Ended Questions (Phase A Extension)
+
+Rocket's production PostgreSQL schema (`question_answers` + `rarity_scores`) natively allows **one question revision to map to multiple valid canonical answers**, each with its own independent rarity score. Phase A extends the staging models backward-compatibly to match this capability:
+
+- **`QuestionCandidate.accepted_answers: list[CanonicalAnswer]`:** Holds one or more independently valid answers. Legacy single-answer candidates populate `canonical_answer` alone and automatically synchronize `accepted_answers = [canonical_answer]`. Duplicate normalized answers within one question are rejected at model validation.
+- **Per-Answer Provenance & Status:** Each `CanonicalAnswer` retains its own `entity_id` / `source_identifier`, `display_label`, `evidence_ids`, `source_references`, and `editorial_status`.
+- **`EditorialReviewBundle.answer_reviews: list[AnswerReviewEntry]`:** Each answer has its own explicit `editorial_status` (`pending_review | approved | rejected`), `RarityAssignment` (independent of question difficulty), approved/rejected/pending `AliasCandidate`s, and `decision_history`.
+- **Alias Identity & Score Preservation:** Every approved alias is bound to its answer's `entities.entity_id`, so at runtime (`findApprovedAnswerCandidates`) all approved aliases resolve to the same `question_answers.mapping_id` and therefore earn the exact same `rarity_scores.points`.
+- **Deterministic Content Hashing (`compute_multi_answer_content_hash`):** For a single answer, produces the identical SHA-256 hash as `compute_question_content_hash`; for multiple answers, hashes the sorted set of normalized approved answers alongside `(locale, category, normalized_question)`.

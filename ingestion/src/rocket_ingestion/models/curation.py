@@ -63,6 +63,7 @@ class RarityAssignment(BaseModel):
     assignment_id: str
     question_id: str
     canonical_answer_label: str
+    canonical_answer_key: str | None = None
     score_version_id: str
     score_version_name: str
     tier_code: str | None = None
@@ -82,6 +83,18 @@ class EditorialDecisionEntry(BaseModel):
     decided_at: datetime
 
 
+class AnswerReviewEntry(BaseModel):
+    """Per-answer editorial review state, rarity assignment, and aliases for multi-answer questions."""
+
+    answer: CanonicalAnswer
+    editorial_status: EditorialStatus = "pending_review"
+    rarity: RarityAssignment | None = None
+    accepted_aliases: list[AliasCandidate] = Field(default_factory=list)
+    rejected_aliases: list[AliasCandidate] = Field(default_factory=list)
+    pending_aliases: list[AliasCandidate] = Field(default_factory=list)
+    decision_history: list[EditorialDecisionEntry] = Field(default_factory=list)
+
+
 class EditorialReviewBundle(BaseModel):
     """Complete machine-readable package for human editorial inspection and sign-off."""
 
@@ -90,6 +103,7 @@ class EditorialReviewBundle(BaseModel):
     locale: str
     category: str
     canonical_answer: CanonicalAnswer
+    answer_reviews: list[AnswerReviewEntry] = Field(default_factory=list)
     evidence: list[EvidenceRecord]
     accepted_aliases: list[AliasCandidate] = Field(default_factory=list)
     rejected_aliases: list[AliasCandidate] = Field(default_factory=list)
@@ -101,6 +115,25 @@ class EditorialReviewBundle(BaseModel):
     validation_reasons: list[str] = Field(default_factory=list)
     editorial_status: EditorialStatus = "pending_review"
     decision_history: list[EditorialDecisionEntry] = Field(default_factory=list)
+
+    def effective_answer_reviews(self) -> list[AnswerReviewEntry]:
+        """
+        Returns per-answer review entries for multi-answer bundles, or synthesizes a
+        backward-compatible single-answer entry from legacy fields when `answer_reviews` is empty.
+        """
+        if self.answer_reviews:
+            return list(self.answer_reviews)
+        return [
+            AnswerReviewEntry(
+                answer=self.canonical_answer,
+                editorial_status=self.editorial_status,
+                rarity=self.rarity,
+                accepted_aliases=list(self.accepted_aliases),
+                rejected_aliases=list(self.rejected_aliases),
+                pending_aliases=list(self.pending_aliases),
+                decision_history=list(self.decision_history),
+            )
+        ]
 
 
 class ContentQualityReport(BaseModel):

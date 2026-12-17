@@ -1,0 +1,3 @@
+-- Rocket local development seed data placeholder.
+-- Populate with non-sensitive development/test fixtures only after schema migrations are created and approved.
+-- Do not include production credentials, secrets, or proprietary third-party datasets.

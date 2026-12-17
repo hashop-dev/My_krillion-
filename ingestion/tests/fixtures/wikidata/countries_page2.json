@@ -1,0 +1,17 @@
+{
+  "head": {
+    "vars": ["item", "qidNum", "itemLabel", "itemDescription", "instanceOfLabel", "iso2"]
+  },
+  "results": {
+    "bindings": [
+      {
+        "item": { "type": "uri", "value": "http://www.wikidata.org/entity/Q30" },
+        "qidNum": { "type": "literal", "value": "30" },
+        "itemLabel": { "type": "literal", "xml:lang": "en", "value": "United States" },
+        "itemDescription": { "type": "literal", "xml:lang": "en", "value": "country in North America" },
+        "instanceOfLabel": { "type": "literal", "xml:lang": "en", "value": "country" },
+        "iso2": { "type": "literal", "value": "US" }
+      }
+    ]
+  }
+}

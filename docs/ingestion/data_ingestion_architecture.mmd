@@ -1,0 +1,58 @@
+flowchart TD
+    subgraph Sources["External & Local Data Sources"]
+        WD["Wikidata (CC0 1.0)\nSPARQL / JSON Dumps"]
+        WN["Princeton WordNet 3.1\n(Permissive License + Notice)"]
+        GBIF["GBIF Species & Occurrences\n(Filtered: CC0 & CC BY 4.0 only)"]
+        WP["Wikipedia (CC BY-SA 4.0)\nFactual Cross-Check Only (No Prose Copy)"]
+    end
+
+    subgraph Pipeline["Modular Python 3.12+ Staging Pipeline"]
+        S1["1. Source Collection\n(httpx + User-Agent + Rate Limits)"]
+        S2["2. Raw Record Storage\n(Immutable JSONL/Parquet + SHA-256)"]
+        S3["3. Data Normalization\n(License Check + UTF-8/NFKC)"]
+        S4["4. Entity Resolution\n(QID / Taxon Key / Ambiguity Queue)"]
+        S5["5. Deduplication\n(content_hash + rapidfuzz)"]
+        S6["6. Question Generation\n(Original Templates / Authoring)"]
+        S7["7. Canonical Answer ID\n(Primary Entity + Evidence)"]
+        S8["8. Alias Generation\n(Rocket NFKC + Lowercase Pipeline)"]
+        S9["9. Answer Validation\n(Pydantic v2 + Constraint Dry-Run)"]
+        S10["10. Rarity Curation\n(Manual Tier & Points Assignment)"]
+        S11["11. Editorial Review\n(Human Sign-Off + WP Fact Check)"]
+    end
+
+    subgraph Import["Privileged Editorial Import Boundary"]
+        IMP["12. Database Import\n(psycopg v3 via rocket_importer)\nAtomic Transaction (Draft/Pending)"]
+        PUB["13. Content Approval & Publication\n(Approved Revisions, Active Score Versions,\n7-Question Daily Puzzle Trigger)"]
+    end
+
+    subgraph ProdDB["Rocket PostgreSQL (Migrations 0002-0005)"]
+        T_PROV["data_sources"]
+        T_ENT["entities & accepted_aliases"]
+        T_Q["questions & question_revisions\n& question_answers"]
+        T_SCORE["score_versions & rarity_scores"]
+        T_DAILY["daily_puzzles & puzzle_questions"]
+    end
+
+    subgraph Runtime["Runtime Backend (rocket_api: SELECT-only on Content)"]
+        API["Express 5 API & Workers\n(GET /daily, POST /sessions,\nPOST /submissions)"]
+    end
+
+    WD --> S1
+    WN --> S1
+    GBIF --> S1
+    WP -. "Cross-Check & Disambiguation" .-> S11
+
+    S1 --> S2 --> S3 --> S4 --> S5 --> S6 --> S7 --> S8 --> S9 --> S10 --> S11
+    S11 --> IMP
+    IMP --> PUB
+    PUB --> T_PROV
+    PUB --> T_ENT
+    PUB --> T_Q
+    PUB --> T_SCORE
+    PUB --> T_DAILY
+
+    T_PROV -. "SELECT only" .-> API
+    T_ENT -. "SELECT only" .-> API
+    T_Q -. "SELECT only" .-> API
+    T_SCORE -. "SELECT only" .-> API
+    T_DAILY -. "SELECT only" .-> API

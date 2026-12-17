@@ -23,3 +23,13 @@ supabase/.branches/
 npm-debug.log*
 .DS_Store
 Thumbs.db
+
+# Python & ingestion workspace
+ingestion/.venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+ingestion/staging/
+ingestion/data/

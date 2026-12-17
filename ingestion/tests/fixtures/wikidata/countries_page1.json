@@ -1,0 +1,25 @@
+{
+  "head": {
+    "vars": ["item", "qidNum", "itemLabel", "itemDescription", "instanceOfLabel", "iso2"]
+  },
+  "results": {
+    "bindings": [
+      {
+        "item": { "type": "uri", "value": "http://www.wikidata.org/entity/Q16" },
+        "qidNum": { "type": "literal", "value": "16" },
+        "itemLabel": { "type": "literal", "xml:lang": "en", "value": "Canada" },
+        "itemDescription": { "type": "literal", "xml:lang": "en", "value": "country in North America" },
+        "instanceOfLabel": { "type": "literal", "xml:lang": "en", "value": "country" },
+        "iso2": { "type": "literal", "value": "CA" }
+      },
+      {
+        "item": { "type": "uri", "value": "http://www.wikidata.org/entity/Q17" },
+        "qidNum": { "type": "literal", "value": "17" },
+        "itemLabel": { "type": "literal", "xml:lang": "en", "value": "Japan" },
+        "itemDescription": { "type": "literal", "xml:lang": "en", "value": "island country in East Asia" },
+        "instanceOfLabel": { "type": "literal", "xml:lang": "en", "value": "country" },
+        "iso2": { "type": "literal", "value": "JP" }
+      }
+    ]
+  }
+}

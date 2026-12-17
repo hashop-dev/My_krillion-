@@ -1,0 +1,31 @@
+{
+  "head": {
+    "vars": ["item", "qidNum", "itemLabel"]
+  },
+  "results": {
+    "bindings": [
+      {
+        "item": { "type": "uri", "value": "http://www.wikidata.org/entity/NOTAQID" },
+        "itemLabel": { "type": "literal", "value": "Broken Item" }
+      },
+      {
+        "item": { "type": "uri", "value": "http://www.wikidata.org/entity/Q999" },
+        "itemLabel": { "type": "literal", "value": "Q999" }
+      },
+      {
+        "item": { "type": "uri", "value": "http://www.wikidata.org/entity/Q142" },
+        "itemLabel": { "type": "literal", "xml:lang": "en", "value": "France" },
+        "itemDescription": { "type": "literal", "xml:lang": "en", "value": "country in Western Europe" },
+        "instanceOfLabel": { "type": "literal", "xml:lang": "en", "value": "country" },
+        "iso2": { "type": "literal", "value": "FR" }
+      },
+      {
+        "item": { "type": "uri", "value": "http://www.wikidata.org/entity/Q142" },
+        "itemLabel": { "type": "literal", "xml:lang": "en", "value": "France" },
+        "itemDescription": { "type": "literal", "xml:lang": "en", "value": "country in Western Europe" },
+        "instanceOfLabel": { "type": "literal", "xml:lang": "en", "value": "country" },
+        "iso2": { "type": "literal", "value": "FR" }
+      }
+    ]
+  }
+}

@@ -1,0 +1,131 @@
+erDiagram
+    %% =========================================================================
+    %% Rocket Detailed ERD: Content, Provenance, Answers, Scoring & Daily Challenges
+    %% Groups: Content & Provenance | Answers & Scoring | Daily Challenges
+    %% =========================================================================
+
+    data_sources {
+        uuid source_id PK "NOT NULL DEFAULT gen_random_uuid()"
+        text name "NOT NULL"
+        text source_url "NOT NULL"
+        text dataset_version "NOT NULL"
+        text license_id "NOT NULL"
+        text attribution "NOT NULL"
+        timestamptz retrieved_at "NOT NULL"
+        text checksum "NULL"
+        text notes "NULL"
+    }
+
+    questions {
+        uuid question_id PK,FK "NOT NULL DEFAULT gen_random_uuid()"
+        text status "NOT NULL DEFAULT 'draft' (draft|approved|retired)"
+        int4 current_revision FK "NULL only if draft -> question_revisions"
+        timestamptz created_at "NOT NULL DEFAULT clock_timestamp()"
+        timestamptz updated_at "NOT NULL DEFAULT clock_timestamp()"
+    }
+
+    question_revisions {
+        uuid question_id PK,FK "NOT NULL -> questions(question_id)"
+        int4 revision PK "NOT NULL (> 0)"
+        text prompt "NOT NULL"
+        text category "NOT NULL"
+        int2 difficulty "NOT NULL"
+        text semantic_fingerprint "NULL"
+        text locale "NOT NULL"
+        text content_hash "NOT NULL"
+        timestamptz created_at "NOT NULL DEFAULT clock_timestamp()"
+        timestamptz approved_at "NULL (immutable once set)"
+    }
+
+    entities {
+        uuid entity_id PK "NOT NULL DEFAULT gen_random_uuid()"
+        text entity_type "NOT NULL"
+        text canonical_label "NOT NULL; partial UQ active (locale,type,label)"
+        text locale "NOT NULL"
+        jsonb external_ids "NOT NULL DEFAULT '{}'"
+        text status "NOT NULL DEFAULT 'active' (active|retired)"
+        timestamptz created_at "NOT NULL DEFAULT clock_timestamp()"
+    }
+
+    accepted_aliases {
+        uuid alias_id PK "NOT NULL DEFAULT gen_random_uuid()"
+        uuid entity_id FK,UK "NOT NULL -> entities(entity_id)"
+        text alias_text "NOT NULL"
+        text normalized_alias UK "NOT NULL; UQ(entity_id,locale,normalized_alias)"
+        text locale UK "NOT NULL"
+        text alias_type "NOT NULL"
+        uuid source_id FK "NULL -> data_sources(source_id)"
+        text approval_status "NOT NULL DEFAULT 'pending' (pending|approved|retired)"
+        uuid approved_by "NULL"
+        timestamptz approved_at "NULL"
+    }
+
+    question_answers {
+        uuid mapping_id PK "NOT NULL DEFAULT gen_random_uuid()"
+        uuid question_id FK,UK "NOT NULL -> question_revisions"
+        int4 question_revision FK,UK "NOT NULL -> question_revisions"
+        uuid entity_id FK,UK "NOT NULL -> entities; UQ(q_id,q_rev,entity_id)"
+        text evidence "NOT NULL"
+        text approval_status "NOT NULL DEFAULT 'pending' (pending|approved|retired)"
+        uuid approved_by "NULL"
+        timestamptz approved_at "NULL"
+    }
+
+    score_versions {
+        uuid score_version_id PK,UK "NOT NULL DEFAULT gen_random_uuid()"
+        text mode UK "NOT NULL (unlimited|daily); UQ(id,mode); UQ(mode,ver)"
+        int4 version_number UK "NOT NULL (> 0)"
+        text status "NOT NULL DEFAULT 'draft' (draft|active|frozen|retired)"
+        jsonb tier_config "NOT NULL"
+        timestamptz created_at "NOT NULL DEFAULT clock_timestamp()"
+        timestamptz published_at "NULL"
+    }
+
+    rarity_scores {
+        uuid rarity_score_id PK "NOT NULL DEFAULT gen_random_uuid()"
+        uuid mapping_id FK,UK "NOT NULL -> question_answers(mapping_id)"
+        uuid score_version_id FK,UK "NOT NULL -> score_versions; UQ(map,ver)"
+        text tier_code "NOT NULL"
+        int4 points "NOT NULL (>= 0)"
+        text rationale "NOT NULL"
+        text source_kind "NOT NULL (editorial|crowd_snapshot)"
+        timestamptz created_at "NOT NULL DEFAULT clock_timestamp()"
+    }
+
+    daily_puzzles {
+        uuid daily_puzzle_id PK,UK "NOT NULL DEFAULT gen_random_uuid()"
+        date puzzle_date UK "NOT NULL UQ"
+        text mode FK "NOT NULL DEFAULT 'daily' (= 'daily')"
+        text status "NOT NULL DEFAULT 'draft' (draft|scheduled|published|retired)"
+        uuid score_version_id FK,UK "NOT NULL -> score_versions(id,mode); UQ(id,sv)"
+        text rules_version "NOT NULL"
+        timestamptz published_at "NULL"
+        text content_hash "NOT NULL"
+    }
+
+    puzzle_questions {
+        uuid daily_puzzle_id PK,FK,UK "NOT NULL -> daily_puzzles"
+        int2 position PK,UK "NOT NULL (1..7)"
+        uuid question_id FK,UK "NOT NULL -> question_revisions; UQ(puzzle,q)"
+        int4 question_revision FK,UK "NOT NULL -> question_revisions; UQ(all 4)"
+    }
+
+    questions ||--o{ question_revisions : "has versions (question_id)"
+    question_revisions |o--o| questions : "current_revision deferred FK"
+    data_sources |o--o{ accepted_aliases : "provenance (source_id)"
+    entities ||--o{ accepted_aliases : "aliases (entity_id)"
+    entities ||--o{ question_answers : "accepted entity (entity_id)"
+    question_revisions ||--o{ question_answers : "valid answers (question_id,question_revision)"
+    question_answers ||--o{ rarity_scores : "rarity mapping (mapping_id)"
+    score_versions ||--o{ rarity_scores : "versioned scores (score_version_id)"
+    score_versions ||--o{ daily_puzzles : "pins daily score (score_version_id,mode)"
+    daily_puzzles ||--o{ puzzle_questions : "7 approved slots (daily_puzzle_id)"
+    question_revisions ||--o{ puzzle_questions : "pins revision (question_id,question_revision)"
+
+    classDef grpContent fill:#ecfdf5,stroke:#10b981,color:#0f172a
+    classDef grpScoring fill:#fffbeb,stroke:#d97706,color:#0f172a
+    classDef grpDaily fill:#f5f3ff,stroke:#7c3aed,color:#0f172a
+
+    class data_sources,questions,question_revisions,entities,accepted_aliases grpContent
+    class question_answers,score_versions,rarity_scores grpScoring
+    class daily_puzzles,puzzle_questions grpDaily

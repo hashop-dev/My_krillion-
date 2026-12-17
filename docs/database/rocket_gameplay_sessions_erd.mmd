@@ -1,0 +1,154 @@
+erDiagram
+    %% =========================================================================
+    %% Rocket Detailed ERD: Gameplay, Identity, Reservations & Submissions
+    %% Groups: Player & Identity | Gameplay & Sessions (+ Boundary References)
+    %% =========================================================================
+
+    players {
+        uuid player_id PK "NOT NULL DEFAULT gen_random_uuid()"
+        uuid auth_user_id UK "NULL; partial UQ WHERE NOT NULL"
+        timestamptz created_at "NOT NULL DEFAULT clock_timestamp()"
+        text status "NOT NULL DEFAULT 'active' (active|suspended|merged)"
+        text privacy_version "NOT NULL"
+    }
+
+    player_credentials {
+        uuid credential_id PK "NOT NULL DEFAULT gen_random_uuid()"
+        uuid player_id FK "NOT NULL -> players(player_id)"
+        text credential_hash UK "NOT NULL UQ (HMAC-SHA256)"
+        text status "NOT NULL DEFAULT 'active' (active|rotated|revoked)"
+        timestamptz created_at "NOT NULL DEFAULT clock_timestamp()"
+        timestamptz last_used_at "NULL"
+        timestamptz expires_at "NULL (> created_at)"
+        timestamptz revoked_at "NULL"
+    }
+
+    questions {
+        uuid question_id PK "Boundary ref (unlimited reservation lock)"
+        text status "draft|approved|retired"
+        int4 current_revision "NULL if draft"
+    }
+
+    question_revisions {
+        uuid question_id PK "Boundary ref"
+        int4 revision PK "Pinned content revision"
+    }
+
+    question_answers {
+        uuid mapping_id PK "Boundary ref (matched answer)"
+        uuid question_id "Composite ref"
+        int4 question_revision "Composite ref"
+        uuid entity_id "Canonical entity"
+    }
+
+    score_versions {
+        uuid score_version_id PK,UK "Boundary ref"
+        text mode UK "unlimited|daily"
+    }
+
+    daily_puzzles {
+        uuid daily_puzzle_id PK,UK "Boundary ref"
+        date puzzle_date UK "UTC date"
+        uuid score_version_id UK "Pinned daily score version"
+    }
+
+    puzzle_questions {
+        uuid daily_puzzle_id PK,UK "Boundary ref"
+        int2 position PK,UK "1..7"
+        uuid question_id UK "Pinned question"
+        int4 question_revision UK "Pinned revision"
+    }
+
+    game_sessions {
+        uuid session_id PK,UK "NOT NULL DEFAULT gen_random_uuid()"
+        uuid player_id FK "NOT NULL -> players(player_id)"
+        text mode FK,UK "NOT NULL (unlimited|daily); UQ(id,mode)"
+        uuid daily_puzzle_id FK,UK "NULL if unlimited; UQ(id,daily_puzzle_id)"
+        uuid score_version_id FK "NOT NULL -> score_versions & daily_puzzles"
+        text status "NOT NULL DEFAULT 'active' (active|completed|abandoned)"
+        timestamptz started_at "NOT NULL DEFAULT clock_timestamp()"
+        timestamptz completed_at "NULL (NOT NULL iff completed)"
+        int4 total_score "NOT NULL DEFAULT 0 (>= 0)"
+    }
+
+    question_reservations {
+        uuid question_id PK,FK,UK "NOT NULL -> questions & question_revisions"
+        uuid session_id FK,UK "NOT NULL -> game_sessions(session_id,mode)"
+        text mode FK "NOT NULL DEFAULT 'unlimited' (= 'unlimited')"
+        int4 question_revision FK,UK "NOT NULL -> question_revisions; UQ(s,q,rev)"
+        timestamptz reserved_at "NOT NULL DEFAULT clock_timestamp()"
+        text reservation_status "NOT NULL DEFAULT 'reserved' (reserved|consumed|abandoned)"
+        text reason "NULL"
+    }
+
+    session_questions {
+        uuid session_question_id PK,FK "NOT NULL DEFAULT gen_random_uuid()"
+        uuid session_id FK,UK "NOT NULL -> game_sessions"
+        text mode FK "NOT NULL (unlimited|daily)"
+        uuid daily_puzzle_id FK "NULL if unlimited"
+        int2 position FK,UK "NOT NULL (1..7); UQ(session_id,position)"
+        uuid question_id FK,UK "NOT NULL -> question_revisions; UQ(session_id,q)"
+        int4 question_revision FK "NOT NULL -> question_revisions"
+        timestamptz started_at "NULL if pending"
+        timestamptz deadline_at "NULL if pending (> started_at)"
+        timestamptz resolved_at "NULL unless correct|timed_out"
+        text state FK "NOT NULL DEFAULT 'pending' (pending|active|correct|timed_out)"
+        int4 score_awarded "NOT NULL DEFAULT 0 (>= 0)"
+        uuid winning_submission_id FK,UK "NULL unless correct; UQ"
+    }
+
+    submissions {
+        uuid submission_id PK,UK "NOT NULL DEFAULT gen_random_uuid()"
+        uuid session_question_id FK,UK "NOT NULL -> session_questions"
+        uuid idempotency_key UK "NOT NULL; UQ(session_question_id,key)"
+        text request_hash "NOT NULL"
+        text raw_answer "NOT NULL"
+        text normalized_answer "NOT NULL"
+        text outcome UK "NOT NULL (incorrect|correct|late); UQ(sq,sub,outcome)"
+        uuid matched_mapping_id FK "NULL unless correct -> question_answers"
+        int4 points_awarded "NOT NULL DEFAULT 0 (>= 0)"
+        timestamptz received_at "NOT NULL DEFAULT clock_timestamp()"
+        jsonb response_snapshot "NOT NULL"
+    }
+
+    idempotency_records {
+        uuid idempotency_record_id PK "NOT NULL DEFAULT gen_random_uuid()"
+        uuid player_id FK,UK "NOT NULL -> players(player_id)"
+        text operation UK "NOT NULL (unlimited_session_create|daily_session_create|session_advance)"
+        uuid idempotency_key UK "NOT NULL; UQ(player_id,op,key)"
+        text request_hash "NOT NULL"
+        text status "NOT NULL DEFAULT 'in_progress' (in_progress|completed|expired)"
+        int4 response_status "NULL unless completed"
+        jsonb response_snapshot "NULL unless completed"
+        uuid resource_id "NULL"
+        timestamptz created_at "NOT NULL DEFAULT clock_timestamp()"
+        timestamptz expires_at "NOT NULL (> created_at)"
+    }
+
+    players ||--o{ player_credentials : "owns (player_id)"
+    players ||--o{ game_sessions : "plays (player_id)"
+    players ||--o{ idempotency_records : "claims (player_id)"
+    score_versions ||--o{ game_sessions : "pins mode score (score_version_id,mode)"
+    daily_puzzles |o--o{ game_sessions : "daily ref (daily_puzzle_id,score_version_id)"
+    questions ||--o| question_reservations : "global PK lock (question_id)"
+    question_revisions ||--o{ question_reservations : "reserves rev (question_id,question_revision)"
+    game_sessions ||--o{ question_reservations : "unlimited reserves 7 (session_id,mode)"
+    game_sessions ||--o{ session_questions : "has 7 (session_id,mode & session_id,daily_puzzle_id)"
+    question_revisions ||--o{ session_questions : "uses rev (question_id,question_revision)"
+    puzzle_questions |o--o{ session_questions : "daily pins (daily_puzzle_id,pos,q_id,q_rev)"
+    session_questions ||--o{ submissions : "receives attempts (session_question_id)"
+    question_answers |o--o{ submissions : "matched answer (matched_mapping_id)"
+    submissions |o--o| session_questions : "winning_submission deferred FK (sq_id,sub_id,outcome)"
+    question_reservations |o..o| session_questions : "1:1 unlimited deferred triggers"
+
+    classDef grpIdentity fill:#eff6ff,stroke:#3b82f6,color:#0f172a
+    classDef grpContent fill:#ecfdf5,stroke:#10b981,color:#0f172a
+    classDef grpScoring fill:#fffbeb,stroke:#d97706,color:#0f172a
+    classDef grpDaily fill:#f5f3ff,stroke:#7c3aed,color:#0f172a
+    classDef grpGameplay fill:#fff1f2,stroke:#e11d48,color:#0f172a
+
+    class players,player_credentials grpIdentity
+    class questions,question_revisions grpContent
+    class question_answers,score_versions grpScoring
+    class daily_puzzles,puzzle_questions grpDaily
+    class game_sessions,question_reservations,session_questions,submissions,idempotency_records grpGameplay

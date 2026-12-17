@@ -36,3 +36,10 @@ export async function withTransaction<T>(
     client.release();
   }
 }
+
+export async function acquireTransactionAdvisoryLock(
+  client: PoolClient,
+  lockKey: string | number
+): Promise<void> {
+  await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [String(lockKey)]);
+}

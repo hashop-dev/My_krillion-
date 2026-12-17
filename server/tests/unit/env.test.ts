@@ -17,9 +17,12 @@ describe('parseEnv', () => {
     expect(env.DB_IDLE_TIMEOUT_MS).toBe(30000);
     expect(env.DB_CONNECTION_TIMEOUT_MS).toBe(5000);
     expect(env.IDEMPOTENCY_TTL_HOURS).toBe(24);
+    expect(env.SESSION_ABANDON_AFTER).toBe('24h');
+    expect(env.SESSION_ABANDON_AFTER_MS).toBe(24 * 60 * 60 * 1000);
     expect(env.SESSION_ABANDON_AFTER_HOURS).toBe(24);
     expect(env.TIMEOUT_SWEEPER_INTERVAL_MS).toBe(5000);
     expect(env.ABANDONMENT_SWEEPER_INTERVAL_MS).toBe(60000);
+    expect(env.IDEMPOTENCY_PRUNER_INTERVAL_MS).toBe(3600000);
     expect(env.IDEMPOTENCY_PRUNE_INTERVAL_MS).toBe(3600000);
     expect(env.ANSWER_MAX_LENGTH).toBe(200);
     expect(env.ANONYMOUS_PLAYER_RATE_LIMIT_WINDOW_MS).toBe(60000);

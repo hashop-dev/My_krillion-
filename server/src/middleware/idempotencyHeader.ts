@@ -55,11 +55,13 @@ export function requireIdempotencyKey(req: Request, _res: Response, next: NextFu
     return;
   }
 
+  const normalizedPath = `${req.baseUrl}${req.path}`.replace(/\/+$/, '') || '/';
+
   req.idempotency = {
     key: parsed.data,
     requestHash: computeRequestHash({
       method: req.method,
-      path: `${req.baseUrl}${req.path}`,
+      path: normalizedPath,
       body: req.body ?? {}
     })
   };

@@ -293,8 +293,8 @@ Each milestone is independently testable before moving to the next:
 
 ### M3B-7: Background Sweepers & Final End-to-End Verification
 - **Objective:** Implement periodic timeout sweeper (`5s`), abandonment sweeper (`60s`, `SESSION_ABANDON_AFTER=24h`), and idempotency snapshot pruner (`1h`).
-- **Files:** `server/src/services/sweeper.service.ts`, `server/src/workers/scheduler.ts`, updates to `server/src/index.ts`.
-- **Functionality:** Deterministic `SKIP LOCKED` timeout sweeper (`active` rows past `deadline_at`, reusing shared auto-completion on position 7), abandonment sweeper (`active` sessions past `SESSION_ABANDON_AFTER`, updating unlimited `question_reservations.reservation_status = 'abandoned'` without releasing reservations), and `prune_expired_idempotency_snapshots` runner.
+- **Files:** `server/src/repositories/sweeper.repo.ts`, `server/src/workers/{timeoutSweeper,abandonmentSweeper,idempotencyPruner,workerManager}.ts`, updates to `server/src/config/env.ts`, `server/.env.example`, and `server/src/index.ts`.
+- **Functionality:** Deterministic `SKIP LOCKED` timeout sweeper (`active` rows past `deadline_at`, reusing shared auto-completion on position 7), abandonment sweeper (`active` sessions past `SESSION_ABANDON_AFTER`, updating unlimited `question_reservations.reservation_status = 'abandoned'` without releasing reservations), `prune_expired_idempotency_snapshots` runner, and `workerManager` lifecycle coordination (non-overlapping per-worker execution, duplicate-start prevention, independent error isolation, and graceful shutdown awaiting in-flight runs).
 - **Dependencies:** M3B-6.
 - **Acceptance Criteria:** Sweepers never deadlock with live requests, handle silent position-7 timeouts via shared auto-completion, preserve unlimited reservations on abandonment, and prune expired idempotency snapshots without deleting tombstones.
 - **Tests:** Integration & concurrency tests simulating silent player abandonment, position-7 background timeout auto-completion, and concurrent `SKIP LOCKED` pruning under active row locks.

@@ -4,6 +4,7 @@ import { parseEnv } from './config/env.js';
 import { createLogger } from './logging/logger.js';
 import { checkDatabaseHealth, closeDbPool, createDbPool } from './db/pool.js';
 import { createApp } from './app.js';
+import { createRocketWorkers } from './workers/workerManager.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -25,9 +26,11 @@ async function main(): Promise<void> {
   }
 
   const app = createApp({ env, logger, pool });
+  const workers = createRocketWorkers({ pool, env, logger });
 
   const server: Server = app.listen(env.PORT, () => {
     logger.info({ port: env.PORT, env: env.NODE_ENV }, 'Rocket server listening');
+    workers.start();
   });
 
   let shuttingDown = false;
@@ -50,6 +53,7 @@ async function main(): Promise<void> {
         logger.error({ err: closeErr.message }, 'HTTP server close error');
       }
       try {
+        await workers.stop();
         await closeDbPool(pool);
         logger.info('PostgreSQL pool closed');
         clearTimeout(forceTimer);
